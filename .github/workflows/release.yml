@@ -1,9 +1,18 @@
 name: Release
 
+# Builds the plugin and publishes a GitHub release with main.js,
+# manifest.json and styles.css. Runs on a pushed tag (a manual release), or
+# called by the Version workflow after it tags a merged version PR.
 on:
   push:
     tags:
       - "*"
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to release (bare version, e.g. 0.2.81).
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -14,6 +23,8 @@ jobs:
     container: node:22
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install dependencies
         run: npm ci
@@ -24,8 +35,9 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.ref_name }}
-          body: Release ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ${{ inputs.tag || github.ref_name }}
+          body: Release ${{ inputs.tag || github.ref_name }}
           files: |
             main.js
             manifest.json

@@ -1,0 +1,45 @@
+name: CI
+
+# Type-checks and builds the plugin, runs the Verovio smoke and notation
+# tests, and the release scripts' tests. Renovate's automerge waits for this
+# to pass, so it is what stands between a dependency bump and main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: homelab-1gb
+    # The ARC runners only take container jobs. The full Debian image, since
+    # the renovate-changeset test needs git.
+    container: node:24-bookworm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Smoke and notation tests
+        run: |
+          node scripts/smoke.mjs
+          for t in scripts/test-*.mjs; do
+            echo "::group::$t"
+            node "$t"
+            echo "::endgroup::"
+          done
+
+      - name: Release script tests
+        run: npm test
