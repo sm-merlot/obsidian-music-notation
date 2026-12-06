@@ -1,16 +1,21 @@
 {
 	"name": "obsidian-music-notation",
-	"version": "0.2.68",
+	"version": "0.2.80",
+	"private": true,
 	"description": "Obsidian plugin: staff, guitar tab, chords and lyrics in one sheet via Verovio.",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
-		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"version": "changeset version && node scripts/sync-version.js",
+		"tag": "node scripts/create-tag.js",
+		"test": "node --test scripts/*.test.js"
 	},
 	"keywords": ["obsidian", "music", "tab", "notation", "verovio", "guitar"],
 	"author": "sm-merlot",
 	"license": "MIT",
 	"devDependencies": {
+		"@changesets/cli": "^3.1.0",
 		"@types/node": "^20.11.0",
 		"builtin-modules": "^3.3.0",
 		"esbuild": "^0.21.5",

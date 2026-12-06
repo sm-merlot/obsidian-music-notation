@@ -1,0 +1,89 @@
+name: Changeset check
+
+# Fails a PR that changes shipping code without adding a changeset.
+#
+# A forgotten changeset has one symptom: a release that silently leaves the
+# change out. A failing check makes the author decide: add a changeset, or say
+# the PR ships nothing by adding the `no-changeset` label. See
+# .changeset/README.md for what needs one.
+#
+# "Shipping code" is anything that ends up in the release: the sources, the
+# stylesheet, the manifest, the build config and the npm packages esbuild
+# bundles into main.js. The same paths as scripts/renovate-changeset.js, so a
+# Renovate PR that adds its own changeset always passes. CI, tests, scripts
+# and docs do not ship, so a PR touching only those passes without either.
+
+on:
+  pull_request:
+    branches: [main]
+    # labeled/unlabeled so adding or removing `no-changeset` re-runs the check.
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changeset:
+    # The Version Packages PR consumes changesets rather than adding them.
+    # Public repo: never run a fork's code on the homelab runners.
+    if: >-
+      github.event.pull_request.head.ref != 'changeset-release/main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: homelab-1gb
+    # The ARC runners only take container jobs. Same image as version.yml,
+    # already cached on the runners and has git.
+    container: node:24-bookworm
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Opted out
+        if: contains(github.event.pull_request.labels.*.name, 'no-changeset')
+        run: echo "Labelled no-changeset; nothing to check."
+
+      - uses: actions/checkout@v7
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-changeset') }}
+        with:
+          fetch-depth: 0
+
+      - name: Check for a changeset
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-changeset') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The checkout belongs to the runner's user, not the container's, and
+          # git refuses to work in it ("dubious ownership") until told it's fine.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+
+          # Files that end up in the release.
+          shipping=$(git diff --name-only "$base" "$HEAD_SHA" -- \
+            src styles.css manifest.json esbuild.config.mjs tsconfig.json \
+            package.json package-lock.json)
+
+          # A changeset this PR adds or edits. README.md is the guide, not one.
+          changesets=$(git diff --name-only --diff-filter=AM "$base" "$HEAD_SHA" -- \
+            '.changeset/*.md' ':!.changeset/README.md')
+
+          if [ -z "$shipping" ]; then
+            echo "No shipping code changed; no changeset needed."
+            exit 0
+          fi
+
+          if [ -n "$changesets" ]; then
+            echo "Changeset found:"
+            echo "$changesets"
+            exit 0
+          fi
+
+          echo "::error::This PR changes shipping code but adds no changeset."
+          echo "Changed: $shipping"
+          echo "Run 'npx changeset' and commit the file, or label the PR no-changeset if nothing ships."
+          exit 1
