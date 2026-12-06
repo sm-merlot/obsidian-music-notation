@@ -17,6 +17,8 @@ permissions:
 
 jobs:
   build:
+    # Public repo: never run a fork's code on the homelab runners.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: homelab-1gb
     # The ARC runners only take container jobs. The full Debian image, since
     # the renovate-changeset test needs git.

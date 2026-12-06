@@ -29,7 +29,10 @@ permissions:
 jobs:
   changeset:
     # The Version Packages PR consumes changesets rather than adding them.
-    if: github.event.pull_request.head.ref != 'changeset-release/main'
+    # Public repo: never run a fork's code on the homelab runners.
+    if: >-
+      github.event.pull_request.head.ref != 'changeset-release/main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: homelab-1gb
     # The ARC runners only take container jobs. Same image as version.yml,
     # already cached on the runners and has git.
