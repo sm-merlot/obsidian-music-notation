@@ -6,10 +6,24 @@ const DIRECTIVE = /^\s*(mode|meter|unit|tuning|capo|title|transpose|clef|key)\s*
 const GRID = /^[\s\-|()0-9xX#bn_^hps]*$/;
 const GRID_TOKEN = /[-|0-9xX#bn]/;
 
+/** The block's `mode:` value if this line sets it, else null. */
+export function modeOf(text: string): string | null {
+	const m = text.match(/^\s*mode\s*:\s*(.+?)\s*$/i);
+	return m ? m[1].toLowerCase() : null;
+}
+
+/** Label of a row holding text rather than notes ("" = not one): `H:`/`L:` in any
+ *  mode, and the `A:`/`D:`/`T:` marking rows in notation only. In tab, `A:` and
+ *  `D:` are strings. */
+export function textLabel(text: string, notation: boolean): string {
+	const m = text.match(notation ? /^\s*[HhLlAaDdTt]\s*:\s?/ : /^\s*[HhLl]\s*:\s?/);
+	return m ? m[0] : "";
+}
+
 /** Column where grid content starts (after an optional `e:`/`F#:` label), or -1. */
-export function gridStart(text: string): number {
+export function gridStart(text: string, notation: boolean): number {
 	if (DIRECTIVE.test(text)) return -1;
-	if (/^\s*[HhLlAaDdTt]\s*:/.test(text)) return -1;
+	if (textLabel(text, notation)) return -1;
 	if (/^\s*\[.*\]\s*$/.test(text)) return -1;
 	const lab = text.match(/^(\s*[A-Ga-g][#b]?\s*:\s*)(.*)$/);
 	const start = lab ? lab[1].length : 0;
@@ -19,8 +33,8 @@ export function gridStart(text: string): number {
 }
 
 /** Fill char for a grid row: `-` for dash rows (strings/staff), space for note rows. */
-export function fillChar(text: string): string {
-	const s = gridStart(text);
+export function fillChar(text: string, notation: boolean): string {
+	const s = gridStart(text, notation);
 	const c = s >= 0 ? text.slice(s) : text;
 	const dash = (c.match(/-/g) || []).length;
 	const space = (c.match(/ /g) || []).length;
@@ -63,7 +77,8 @@ export function blockAt(lines: string[], line: number): Block | null {
 }
 
 interface Dir {
-	mode: string | null;
+	notation: boolean;
+	tab: boolean;
 	beats: number;
 	beatType: number;
 	unitNum: number;
@@ -73,15 +88,14 @@ interface Dir {
 }
 
 function directives(lines: string[], b: Block): Dir {
-	const d: Dir = { mode: null, beats: 4, beatType: 4, unitNum: 1, unitDenom: 16, tuning: ["E", "A", "D", "G", "B", "e"], clefs: ["treble"] };
+	const d: Dir = { notation: false, tab: false, beats: 4, beatType: 4, unitNum: 1, unitDenom: 16, tuning: ["E", "A", "D", "G", "B", "e"], clefs: ["treble"] };
+	let mode: string | null = null;
 	for (let i = b.start; i <= b.end; i++) {
-		const m = lines[i].match(/^\s*(mode|meter|unit|tuning|clef)\s*:\s*(.+?)\s*$/i);
+		mode ??= modeOf(lines[i]);
+		const m = lines[i].match(/^\s*(meter|unit|tuning|clef)\s*:\s*(.+?)\s*$/i);
 		if (!m) continue;
 		const v = m[2].trim();
 		switch (m[1].toLowerCase()) {
-			case "mode":
-				d.mode = v;
-				break;
 			case "clef":
 				d.clefs = v.split(/[\s,]+/).filter(Boolean);
 				break;
@@ -106,6 +120,8 @@ function directives(lines: string[], b: Block): Dir {
 				break;
 		}
 	}
+	d.notation = mode === "notation";
+	d.tab = mode === "tab";
 	return d;
 }
 
@@ -114,22 +130,19 @@ export function unitsPerBar(d: Dir): number {
 	return Math.max(1, Math.round((d.beats / d.beatType) * (d.unitDenom / d.unitNum)));
 }
 
-const isHL = (t: string) => /^\s*[HhLlAaDdTt]\s*:/.test(t);
-
 /** Full line span [top, bot] of the system containing `line` (staff + H:/L: rows
  *  + interior single blanks), or null. Crosses a SINGLE blank (interior pitch
  *  step) but stops at 2+ blanks (a stave separator), a section, or the fence. */
-function systemSpan(lines: string[], b: Block, line: number): [number, number] | null {
-	const inSystem = (t: string) => gridStart(t) >= 0 || isHL(t);
+function systemSpan(lines: string[], b: Block, line: number, notation: boolean): [number, number] | null {
+	const inSystem = (t: string) => gridStart(t, notation) >= 0 || textLabel(t, notation) !== "";
 	if (!inSystem(lines[line])) {
 		let j = line;
-		while (j >= b.start && !(gridStart(lines[j]) >= 0)) j--;
+		while (j >= b.start && !(gridStart(lines[j], notation) >= 0)) j--;
 		if (j < b.start) return null;
 		line = j;
 	}
 	// In notation a single blank line is an interior pitch step (cross it); in tab
 	// any blank line separates staves (stop at it).
-	const notation = directives(lines, b).mode === "notation";
 	const isBlank = (i: number) => (lines[i] || "").trim() === "";
 	let top = line;
 	let bot = line;
@@ -147,11 +160,11 @@ function systemSpan(lines: string[], b: Block, line: number): [number, number] |
 }
 
 /** Grid-row (staff/note) line indices of the system containing `line`. */
-function systemGridRows(lines: string[], b: Block, line: number): number[] {
-	const span = systemSpan(lines, b, line);
+function systemGridRows(lines: string[], b: Block, line: number, notation: boolean): number[] {
+	const span = systemSpan(lines, b, line, notation);
 	if (!span) return [];
 	const rows: number[] = [];
-	for (let i = span[0]; i <= span[1]; i++) if (gridStart(lines[i]) >= 0) rows.push(i);
+	for (let i = span[0]; i <= span[1]; i++) if (gridStart(lines[i], notation) >= 0) rows.push(i);
 	return rows;
 }
 
@@ -181,6 +194,12 @@ function chunkSpan(lines: string[], b: Block, line: number): [number, number] {
 	return [top, bot];
 }
 
+/** The rows a whole-stave command works on: in notation the whole multi-staff chunk
+ *  (up to ===/section/directive/fence), in tab the single system. */
+function editSpan(lines: string[], b: Block, line: number, notation: boolean): [number, number] | null {
+	return notation ? chunkSpan(lines, b, line) : systemSpan(lines, b, line, notation);
+}
+
 /** Append a fresh empty bar to every grid row of the current system. In notation
  *  this spans the whole multi-staff set (all staves get a bar at once); in tab it's
  *  the single system. Works on a sheet with no bars yet (adds the first barline). */
@@ -192,20 +211,12 @@ export function addBar(lines: string[], pos: Pos): Edit | null {
 	const rows: number[] = [];
 	const hlRows: number[] = [];
 	const spaceRows: number[] = []; // all-space ledger rows (length>0) — kept full-width
-	// span of the set: notation = the whole multi-staff chunk (up to ===/section/
-	// directive/fence); tab = the single system
-	let top: number;
-	let bot: number;
-	if (d.mode === "notation") {
-		[top, bot] = chunkSpan(lines, b, cur);
-	} else {
-		const sp = systemSpan(lines, b, cur);
-		if (!sp) return null;
-		[top, bot] = sp;
-	}
+	const span = editSpan(lines, b, cur, d.notation);
+	if (!span) return null;
+	const [top, bot] = span;
 	for (let i = top; i <= bot; i++) {
-		if (gridStart(lines[i]) >= 0) rows.push(i);
-		else if (isHL(lines[i])) hlRows.push(i);
+		if (gridStart(lines[i], d.notation) >= 0) rows.push(i);
+		else if (textLabel(lines[i], d.notation)) hlRows.push(i);
 		else if (lines[i].length > 0 && lines[i].trim() === "") spaceRows.push(i); // ledger row (vs an empty "" stave separator)
 	}
 	if (!rows.length) return null;
@@ -213,14 +224,14 @@ export function addBar(lines: string[], pos: Pos): Edit | null {
 	const R = Math.max(...rows.map((r) => lines[r].length)); // current right edge
 	// bar width = an existing bar's width (so it matches), else from meter/unit
 	let w = 0;
-	for (const r of rows) if (lines[r].includes("|")) w = Math.max(w, lastBarWidth(lines[r]));
+	for (const r of rows) if (lines[r].includes("|")) w = Math.max(w, lastBarWidth(lines[r], d.notation));
 	if (!w) w = unitsPerBar(d);
 	const cursorLine = rows.includes(cur) ? cur : rows[0];
 	const systemHasBars = rows.some((r) => lines[r].includes("|"));
 	let cursorCh = R;
 	for (const r of rows) {
 		const i = r - b.start;
-		const f = fillChar(lines[r]);
+		const f = fillChar(lines[r], d.notation);
 		const padded = lines[r] + f.repeat(Math.max(0, R - lines[r].length));
 		if (padded.endsWith("|")) inner[i] = padded + f.repeat(w) + "|"; // closing-bar style: ...| -> ...|----|
 		else if (padded.includes("|") || !systemHasBars) inner[i] = padded + "|" + f.repeat(w); // open style: ...- -> ...-|----
@@ -253,31 +264,31 @@ export function addContinuation(lines: string[], pos: Pos): Edit | null {
 	// each bar comes back at the standard meter/unit width: copying the previous
 	// line's widths would turn its padding columns (zero-time spaces) into fill
 	// that DOES take time, and a short pickup bar would be repeated.
-	const w = unitsPerBar(directives(lines, b));
-	let clone = rows.map((t) => blankRow(t, w));
+	const d = directives(lines, b);
+	const w = unitsPerBar(d);
+	let clone = rows.map((t) => blankRow(t, d.notation, w));
 	// rows with no barline (H:/L:, ledger rows) can't be rebuilt per bar: make them
 	// blank space as wide as the new staff
 	const R = Math.max(0, ...clone.filter((t, k) => rows[k].includes("|")).map((t) => t.length));
 	clone = clone.map((t, k) => {
 		if (rows[k].includes("|") || t === "") return t;
-		const hl = rows[k].match(/^\s*[HhLlAaDdTt]\s*:\s?/);
-		const keep = hl ? hl[0] : "";
+		const keep = textLabel(rows[k], d.notation);
 		return keep + " ".repeat(Math.max(0, (R || rows[k].length) - keep.length));
 	});
 	const block = ["===", ...clone];
 	const inner = lines.slice(b.start, b.end + 1);
 	const at = bot - b.start + 1;
 	inner.splice(at, 0, ...block);
-	let fg = clone.findIndex((t) => gridStart(t) >= 0);
+	let fg = clone.findIndex((t) => gridStart(t, d.notation) >= 0);
 	if (fg < 0) fg = 0;
 	const topDoc = b.start + at + 1 + fg; // skip the === line
-	const sc = gridStart(clone[fg]);
+	const sc = gridStart(clone[fg], d.notation);
 	return { start: b.start, end: b.end, newInner: inner, cursor: { line: topDoc, ch: sc >= 0 ? sc : 0 } };
 }
 
 /** Width of the last (rightmost non-empty) bar on a barred grid row. */
-function lastBarWidth(text: string): number {
-	const s = gridStart(text);
+function lastBarWidth(text: string, notation: boolean): number {
+	const s = gridStart(text, notation);
 	if (s < 0) return 0;
 	const bars = text.slice(s).split("|");
 	for (let k = bars.length - 1; k >= 0; k--) if (bars[k].length > 0) return bars[k].length;
@@ -299,7 +310,7 @@ function createStaves(lines: string[], b: Block, pos: Pos): Edit {
 		return [line, sp, line, sp, line, sp, line, sp, line]; // 5 lines + 4 spaces, top→bottom
 	};
 	let rows: string[];
-	if (d.mode === "tab") {
+	if (d.tab) {
 		const labels = [...d.tuning].reverse(); // tuning is low→high; tab rows are high→low
 		rows = labels.map((l) => `${l}:  ` + "-".repeat(w));
 	} else {
@@ -313,9 +324,9 @@ function createStaves(lines: string[], b: Block, pos: Pos): Edit {
 	const at = Math.max(0, Math.min(inner.length, pos.line - b.start));
 	if (at > 0 && (inner[at - 1] || "").trim() !== "") rows = ["", ...rows]; // blank after the header
 	inner.splice(at, 0, ...rows);
-	let fg = rows.findIndex((t) => gridStart(t) >= 0);
+	let fg = rows.findIndex((t) => gridStart(t, d.notation) >= 0);
 	if (fg < 0) fg = 0;
-	const s = gridStart(rows[fg]);
+	const s = gridStart(rows[fg], d.notation);
 	const ch = s >= 0 ? s + (rows[fg][s] === "|" ? 1 : 0) : 0;
 	return { start: b.start, end: b.end, newInner: inner, cursor: { line: b.start + at + fg, ch } };
 }
@@ -326,21 +337,15 @@ function createStaves(lines: string[], b: Block, pos: Pos): Edit {
 export function insertColumn(lines: string[], pos: Pos): Edit | null {
 	const b = blockAt(lines, pos.line);
 	if (!b) return null;
-	const d = directives(lines, b);
-	let top: number;
-	let bot: number;
-	if (d.mode === "notation") {
-		[top, bot] = chunkSpan(lines, b, pos.line);
-	} else {
-		const sp = systemSpan(lines, b, pos.line);
-		if (!sp) return null;
-		[top, bot] = sp;
-	}
+	const { notation } = directives(lines, b);
+	const span = editSpan(lines, b, pos.line, notation);
+	if (!span) return null;
+	const [top, bot] = span;
 	const c = pos.ch;
 	const inner = lines.slice(b.start, b.end + 1);
 	let any = false;
 	for (let r = top; r <= bot; r++) {
-		if (gridStart(lines[r]) < 0 && !isHL(lines[r])) continue; // skip blanks / other
+		if (gridStart(lines[r], notation) < 0 && !textLabel(lines[r], notation)) continue; // skip blanks / other
 		any = true;
 		const i = r - b.start;
 		const row = inner[i].length < c ? inner[i] + " ".repeat(c - inner[i].length) : inner[i];
@@ -355,18 +360,12 @@ export function insertColumn(lines: string[], pos: Pos): Edit | null {
 export function removeColumn(lines: string[], pos: Pos): Edit | null {
 	const b = blockAt(lines, pos.line);
 	if (!b) return null;
-	const d = directives(lines, b);
-	let top: number;
-	let bot: number;
-	if (d.mode === "notation") {
-		[top, bot] = chunkSpan(lines, b, pos.line);
-	} else {
-		const sp = systemSpan(lines, b, pos.line);
-		if (!sp) return null;
-		[top, bot] = sp;
-	}
+	const { notation } = directives(lines, b);
+	const span = editSpan(lines, b, pos.line, notation);
+	if (!span) return null;
+	const [top, bot] = span;
 	const rowsIdx: number[] = [];
-	for (let r = top; r <= bot; r++) if (gridStart(lines[r]) >= 0 || isHL(lines[r])) rowsIdx.push(r);
+	for (let r = top; r <= bot; r++) if (gridStart(lines[r], notation) >= 0 || textLabel(lines[r], notation)) rowsIdx.push(r);
 	if (!rowsIdx.length) return null;
 	const isPad = (c: number) => c >= 0 && rowsIdx.every((r) => lines[r][c] === undefined || lines[r][c] === " ");
 	const rc = isPad(pos.ch) ? pos.ch : isPad(pos.ch - 1) ? pos.ch - 1 : -1;
@@ -384,8 +383,9 @@ export function removeColumn(lines: string[], pos: Pos): Edit | null {
 export function addBarOrSystem(lines: string[], pos: Pos): Edit | null {
 	const b = blockAt(lines, pos.line);
 	if (!b) return null;
+	const { notation } = directives(lines, b);
 	let hasStaff = false;
-	for (let i = b.start; i <= b.end; i++) if (gridStart(lines[i]) >= 0) { hasStaff = true; break; }
+	for (let i = b.start; i <= b.end; i++) if (gridStart(lines[i], notation) >= 0) { hasStaff = true; break; }
 	if (!hasStaff) return createStaves(lines, b, pos);
 	if ((lines[pos.line] || "").trim() === "") return addSystem(lines, pos);
 	return addBar(lines, pos);
@@ -397,13 +397,14 @@ export function addSystem(lines: string[], pos: Pos): Edit | null {
 	const cur = pos.line;
 	const b = blockAt(lines, cur);
 	if (!b) return null;
-	const span = systemSpan(lines, b, cur);
+	const { notation } = directives(lines, b);
+	const span = systemSpan(lines, b, cur, notation);
 	if (!span) return null;
 	// clone the WHOLE system emptied — staff lines, interior blanks, and the
 	// H:/L: rows (keeping their labels) — so the new stave has the same scaffolding.
 	const [top, bot] = span;
 	const clone: string[] = [];
-	for (let i = top; i <= bot; i++) clone.push(blankRow(lines[i]));
+	for (let i = top; i <= bot; i++) clone.push(blankRow(lines[i], notation));
 	// 2 empty lines separate staves (ledger notes reach at most 1 empty line out,
 	// so a 2-line gap keeps the staves distinct). Pad both sides.
 	const block = ["", "", ...clone, "", ""];
@@ -411,24 +412,24 @@ export function addSystem(lines: string[], pos: Pos): Edit | null {
 	const at = bot - b.start + 1;
 	inner.splice(at, 0, ...block);
 	// cursor on the first staff/note row of the new stave (skip leading H:/L:)
-	let firstGrid = clone.findIndex((t) => gridStart(t) >= 0);
+	let firstGrid = clone.findIndex((t) => gridStart(t, notation) >= 0);
 	if (firstGrid < 0) firstGrid = 0;
 	const topDoc = b.start + at + 2 + firstGrid;
-	const s = gridStart(clone[firstGrid]);
+	const s = gridStart(clone[firstGrid], notation);
 	return { start: b.start, end: b.end, newInner: inner, cursor: { line: topDoc, ch: s >= 0 ? s : 0 } };
 }
 
 /** Empty a row: keep its label/gutter and barlines, replace content with fill.
  *  Handles staff/note rows, H:/L: rows, and blank interior rows. */
-function blankRow(text: string, barWidth = 0): string {
+function blankRow(text: string, notation: boolean, barWidth = 0): string {
 	if (text.trim() === "") return "";
 	// barWidth > 0: every non-empty bar segment is rebuilt at that width
 	const fill = (body: string, f: string) =>
 		barWidth > 0 ? body.split("|").map((seg) => (seg.length ? f.repeat(barWidth) : "")).join("|") : body.replace(/[^|]/g, f);
-	const hl = text.match(/^\s*[HhLlAaDdTt]\s*:\s?/); // H:/L: -> keep label, blank chords/lyrics (space)
-	if (hl) return text.slice(0, hl[0].length) + fill(text.slice(hl[0].length), " ");
-	const s = gridStart(text);
-	const f = fillChar(text);
+	const label = textLabel(text, notation); // H:/L: -> keep label, blank chords/lyrics (space)
+	if (label) return label + fill(text.slice(label.length), " ");
+	const s = gridStart(text, notation);
+	const f = fillChar(text, notation);
 	// labelled row (tab `e:`) -> keep the label; otherwise keep the leading gutter
 	// (the spaces before an opening `|`) so it isn't turned into dashes.
 	const keep = s > 0 ? s : text.match(/^\s*/)![0].length;
@@ -441,16 +442,17 @@ export function formatBlock(lines: string[], pos: Pos): Edit | null {
 	const b = blockAt(lines, pos.line);
 	if (!b) return null;
 	const inner = lines.slice(b.start, b.end + 1);
+	const { notation } = directives(lines, b);
 	// group consecutive grid rows into systems
 	let i = 0;
 	while (i < inner.length) {
-		if (gridStart(inner[i]) < 0) {
+		if (gridStart(inner[i], notation) < 0) {
 			i++;
 			continue;
 		}
 		let j = i;
-		while (j + 1 < inner.length && gridStart(inner[j + 1]) >= 0) j++;
-		alignRows(inner, range(i, j));
+		while (j + 1 < inner.length && gridStart(inner[j + 1], notation) >= 0) j++;
+		alignRows(inner, range(i, j), notation);
 		i = j + 1;
 	}
 	return { start: b.start, end: b.end, newInner: inner, cursor: { line: pos.line, ch: 0 } };
@@ -460,21 +462,22 @@ export function formatBlock(lines: string[], pos: Pos): Edit | null {
 export function removeBar(lines: string[], pos: Pos): Edit | null {
 	const b = blockAt(lines, pos.line);
 	if (!b) return null;
-	const rows = systemGridRows(lines, b, pos.line);
+	const { notation } = directives(lines, b);
+	const rows = systemGridRows(lines, b, pos.line, notation);
 	if (!rows.length) return null;
 	const inner = lines.slice(b.start, b.end + 1);
 	const idxs = rows.map((r) => r - b.start);
-	alignRows(inner, idxs); // equalise bar counts first
+	alignRows(inner, idxs, notation); // equalise bar counts first
 	// which bar is the cursor in? count `|` before the cursor on its row
 	const curIdx = pos.line - b.start;
 	const onRow = idxs.includes(curIdx) ? curIdx : idxs[0];
-	const s = gridStart(inner[onRow]);
+	const s = gridStart(inner[onRow], notation);
 	const ch = pos.line - b.start === onRow ? Math.max(pos.ch, s) : s;
 	const before = inner[onRow].slice(s, ch);
 	const barIndex = (before.match(/\|/g) || []).length;
 	let newCh = s;
 	for (const i of idxs) {
-		const s2 = gridStart(inner[i]);
+		const s2 = gridStart(inner[i], notation);
 		const bars = inner[i].slice(s2).split("|");
 		if (bars.length <= 1) continue;
 		bars.splice(Math.min(barIndex, bars.length - 1), 1);
@@ -495,10 +498,10 @@ function range(a: number, b: number): number[] {
 }
 
 /** Pad each row's bars to the per-column max so barlines line up across rows. */
-function alignRows(inner: string[], idxs: number[]) {
+function alignRows(inner: string[], idxs: number[], notation: boolean) {
 	const rows = idxs.map((i) => {
-		const s = gridStart(inner[i]);
-		return { i, label: inner[i].slice(0, s), bars: inner[i].slice(s).split("|"), fill: fillChar(inner[i]) };
+		const s = gridStart(inner[i], notation);
+		return { i, label: inner[i].slice(0, s), bars: inner[i].slice(s).split("|"), fill: fillChar(inner[i], notation) };
 	});
 	const nb = Math.max(...rows.map((r) => r.bars.length));
 	const widths: number[] = [];
