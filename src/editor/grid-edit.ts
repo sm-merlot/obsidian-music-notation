@@ -12,7 +12,7 @@
 // All scoped to ```music blocks only; `music-verovio` (raw XML/ABC) is left alone.
 import { EditorState, Prec, Text, Extension, StateField, StateEffect } from "@codemirror/state";
 import { keymap, showPanel, EditorView, Panel, KeyBinding } from "@codemirror/view";
-import { gridStart, fillChar } from "./grid-ops";
+import { gridStart, fillChar, modeOf, textLabel } from "./grid-ops";
 
 /** Inner line ranges (1-based, inclusive) of every ```music fenced block. */
 function musicBlocks(doc: Text): Array<{ start: number; end: number }> {
@@ -42,25 +42,31 @@ function musicBlocks(doc: Text): Array<{ start: number; end: number }> {
 }
 
 export function inMusicBlock(state: EditorState, pos: number): boolean {
-	return lineInMusic(state, pos);
+	return musicAt(state, pos) !== null;
 }
 
-function lineInMusic(state: EditorState, pos: number): boolean {
+/** The music block around `pos` (null = not in one). `notation`: whether `A:`/`D:`
+ *  rows are markings; in tab they're strings. */
+function musicAt(state: EditorState, pos: number): { notation: boolean } | null {
 	const n = state.doc.lineAt(pos).number;
-	return musicBlocks(state.doc).some((b) => n >= b.start && n <= b.end);
+	const b = musicBlocks(state.doc).find((b) => n >= b.start && n <= b.end);
+	if (!b) return null;
+	for (let i = b.start; i <= b.end; i++) {
+		const mode = modeOf(state.doc.line(i).text);
+		if (mode !== null) return { notation: mode === "notation" };
+	}
+	return { notation: false };
 }
 
 // Column where overtype content begins: after an `H:`/`L:` label, else the grid
 // content start (-1 = not an overtype row).
-function contentStart(text: string): number {
-	const hl = text.match(/^\s*[HhLlAaDdTt]\s*:\s?/);
-	if (hl) return hl[0].length;
-	return gridStart(text);
+function contentStart(text: string, notation: boolean): number {
+	return textLabel(text, notation).length || gridStart(text, notation);
 }
 // Fill char for overtype/backspace restore: space on H:/L: (and note) rows, `-` on
 // dash/string rows.
-function fillFor(text: string): string {
-	return /^\s*[HhLlAaDdTt]\s*:/.test(text) ? " " : fillChar(text);
+function fillFor(text: string, notation: boolean): string {
+	return textLabel(text, notation) ? " " : fillChar(text, notation);
 }
 
 // Insert mode: per-editor toggle. While on, the overtype filter and the fill-style
@@ -81,7 +87,7 @@ const insertMode = StateField.define<boolean>({
 	provide: (f) => showPanel.from(f, (on) => (on ? insertPanel : null)),
 });
 function runToggleInsert(view: EditorView): boolean {
-	if (!lineInMusic(view.state, view.state.selection.main.head)) return false;
+	if (!inMusicBlock(view.state, view.state.selection.main.head)) return false;
 	view.dispatch({ effects: toggleInsert.of(null) });
 	return true;
 }
@@ -109,12 +115,13 @@ const gridInput = EditorState.transactionFilter.of((tr) => {
 			handled = false;
 			return;
 		}
-		if (!lineInMusic(tr.startState, fromA)) {
+		const music = musicAt(tr.startState, fromA);
+		if (!music) {
 			handled = false;
 			return;
 		}
 		const line = doc.lineAt(fromA);
-		const os = contentStart(line.text); // grid OR H:/L: content
+		const os = contentStart(line.text, music.notation); // grid OR H:/L: content
 		// overtype: replace the char under the cursor, in grid/H:/L: content only and
 		// never past the end of the line (so appending still works)
 		if (os < 0 || fromA - line.from < os || fromA >= line.to) {
@@ -150,11 +157,12 @@ const gridKeys = (extra: KeyBinding[]) => Prec.highest(
 				const sel = state.selection.main;
 				if (state.selection.ranges.length !== 1 || !sel.empty) return false;
 				const pos = sel.head;
-				if (!lineInMusic(state, pos)) return false;
+				const music = musicAt(state, pos);
+				if (!music) return false;
 				const line = state.doc.lineAt(pos);
-				const os = contentStart(line.text);
+				const os = contentStart(line.text, music.notation);
 				if (os < 0 || pos - line.from < os) return false;
-				view.dispatch(state.update({ changes: { from: pos, insert: fillFor(line.text) }, selection: { anchor: pos }, scrollIntoView: true, userEvent: "music.gap" }));
+				view.dispatch(state.update({ changes: { from: pos, insert: fillFor(line.text, music.notation) }, selection: { anchor: pos }, scrollIntoView: true, userEvent: "music.gap" }));
 				return true;
 			},
 		},
@@ -172,7 +180,8 @@ const gridKeys = (extra: KeyBinding[]) => Prec.highest(
 				const { state } = view;
 				const sel = state.selection.main;
 				if (state.selection.ranges.length !== 1 || !sel.empty) return false;
-				if (!lineInMusic(state, sel.head)) return false;
+				const music = musicAt(state, sel.head);
+				if (!music) return false;
 				const line = state.doc.lineAt(sel.head);
 				const allSpace = line.text.length > 0 && line.text.trim() === "";
 				if (allSpace) {
@@ -180,7 +189,7 @@ const gridKeys = (extra: KeyBinding[]) => Prec.highest(
 					view.dispatch(state.update({ changes: { from: line.to, insert: "\n" }, selection: { anchor: line.to + 1 }, scrollIntoView: true, userEvent: "input" }));
 					return true;
 				}
-				if (gridStart(line.text) >= 0) {
+				if (gridStart(line.text, music.notation) >= 0) {
 					// staff / ledger row -> all-space ledger row below, same column
 					const ch = sel.head - line.from;
 					const spaces = " ".repeat(line.text.length);
@@ -201,16 +210,17 @@ const gridKeys = (extra: KeyBinding[]) => Prec.highest(
 				const sel = state.selection.main;
 				if (state.selection.ranges.length !== 1 || !sel.empty) return false;
 				const pos = sel.head;
-				if (!lineInMusic(state, pos)) return false;
+				const music = musicAt(state, pos);
+				if (!music) return false;
 				const line = state.doc.lineAt(pos);
 				if (pos === line.from) return false; // line start -> default (join lines)
 				if (state.field(insertMode, false)) return plainDelete(view, pos - 1, pos, pos - 1, "delete.backward");
-				const os = contentStart(line.text);
+				const os = contentStart(line.text, music.notation);
 				const col = pos - line.from;
 				if (os >= 0 && col > os && pos < line.to) {
 					// grid/H:/L: content: restore the row's own fill (`-` on dash rows,
 					// space on note + H:/L: rows), stepping over an existing fill / barline
-					const fill = fillFor(line.text);
+					const fill = fillFor(line.text, music.notation);
 					const prev = state.doc.sliceString(pos - 1, pos);
 					if (prev === fill || prev === "|") {
 						view.dispatch(state.update({ selection: { anchor: pos - 1 }, scrollIntoView: true }));
@@ -236,14 +246,15 @@ const gridKeys = (extra: KeyBinding[]) => Prec.highest(
 				const sel = state.selection.main;
 				if (state.selection.ranges.length !== 1 || !sel.empty) return false;
 				const pos = sel.head;
-				if (!lineInMusic(state, pos)) return false;
+				const music = musicAt(state, pos);
+				if (!music) return false;
 				const line = state.doc.lineAt(pos);
 				if (pos === line.to) return false; // line end -> default (join next line)
 				if (state.field(insertMode, false)) return plainDelete(view, pos, pos + 1, pos, "delete.forward");
-				const os = contentStart(line.text);
+				const os = contentStart(line.text, music.notation);
 				const col = pos - line.from;
 				if (os >= 0 && col >= os) {
-					const fill = fillFor(line.text);
+					const fill = fillFor(line.text, music.notation);
 					const cur = state.doc.sliceString(pos, pos + 1);
 					if (cur === fill || cur === "|") {
 						view.dispatch(state.update({ selection: { anchor: pos + 1 }, scrollIntoView: true }));
