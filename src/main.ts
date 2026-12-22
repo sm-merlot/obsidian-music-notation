@@ -230,15 +230,18 @@ export default class MusicNotationPlugin extends Plugin {
 		const container = el.createDiv({ cls: "music-notation" });
 		const target = container.createDiv({ cls: "music-notation-render" });
 
-		let tk: VerovioToolkit;
-		try {
-			tk = await this.getToolkit();
-		} catch (e) {
-			this.renderError(target, String(e));
-			return;
+		const mode = dsl ? dslMode(source) : "";
+		// Chord sheets are plain HTML: no engine to start (or to fail).
+		let tk: VerovioToolkit | null = null;
+		if (mode !== "chords") {
+			try {
+				tk = await this.getToolkit();
+			} catch (e) {
+				this.renderError(target, String(e));
+				return;
+			}
 		}
 
-		const mode = dsl ? dslMode(source) : "";
 		// Ephemeral transpose: a dropdown above chords/notation sheets. Starts at
 		// the block's `transpose:` directive; changing it re-renders the view only
 		// (never edits the note). `null` = follow the directive.
@@ -260,9 +263,9 @@ export default class MusicNotationPlugin extends Plugin {
 				const groups = parseBarGroups(barsDirective(source) ?? this.settings.bars);
 				target.empty();
 				if (dsl) this.drawChordChart(source, target);
-				if (dsl && dslMode(source) === "chords") {
+				if (!tk) {
 					this.renderChords(source, target, transposeOverride);
-				} else if (dsl && dslMode(source) === "tab") {
+				} else if (mode === "tab") {
 					// Render each section as its own SVG so it starts on a new
 					// line and wraps independently. Labels are themed headings.
 					const { directives, sections } = tabSrcToSections(source);
@@ -281,7 +284,7 @@ export default class MusicNotationPlugin extends Plugin {
 							this.renderSvg(tk, sec.xml, "musicxml", px, true, sec.connections, 0, groups)
 						);
 					}
-				} else if (dsl && dslMode(source) === "notation") {
+				} else if (mode === "notation") {
 					const model = parseNotation(source);
 					const xml = notationToMusicXML(model);
 					const semis = transposeOverride ?? transposeSemis(model.directives.transpose);
