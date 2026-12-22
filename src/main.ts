@@ -395,11 +395,17 @@ export default class MusicNotationPlugin extends Plugin {
 		}
 		// Bar grouping: see how many bars auto-wrap fits per line at this width,
 		// then force breaks every N bars (largest N that fits; else stay auto).
+		// `svg` is the drawing of what's loaded now, reused below if nothing changes.
+		let svg: string | null = null;
 		if (inputFrom === "musicxml" && groups.length) {
 			const pickup = hasPickup(data);
-			const size = chooseGroup(groups, minBarsPerLine(tk.renderToSVG(1), pickup));
-			if (size) {
-				data = applyBarGroups(data, size, pickup);
+			svg = tk.renderToSVG(1);
+			const size = chooseGroup(groups, minBarsPerLine(svg, pickup));
+			const grouped = size ? applyBarGroups(data, size, pickup) : data;
+			// no break added = everything is on one line already
+			if (grouped !== data) {
+				data = grouped;
+				svg = null;
 				tk.setOptions({ breaks: "encoded" });
 				if (!tk.loadData(data) || tk.getPageCount() < 1) {
 					throw new Error(tk.getLog() || "Verovio could not parse this input.");
@@ -411,13 +417,14 @@ export default class MusicNotationPlugin extends Plugin {
 		// to drop that glyph (transpose is already baked into the MEI).
 		if (inputFrom === "musicxml" && data.includes(`id="${TIE_CONT_PREFIX}`)) {
 			const mei = stripTieContAccids(tk.getMEI());
+			svg = null;
 			tk.setOptions({ inputFrom: "mei", transpose: "" }); // keeps breaks mode
 			if (!tk.loadData(mei) || tk.getPageCount() < 1) {
 				throw new Error(tk.getLog() || "Verovio could not parse this input.");
 			}
 		}
 		const svgEl = new DOMParser().parseFromString(
-			tk.renderToSVG(1),
+			svg ?? tk.renderToSVG(1),
 			"image/svg+xml"
 		).documentElement as unknown as SVGElement;
 		if (svgEl.nodeName.toLowerCase() !== "svg") {
